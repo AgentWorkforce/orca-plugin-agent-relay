@@ -37,6 +37,7 @@ export function Inbox({
         const open = selection?.sessionId === session.id ? selection.key === key : index === 0
         const incoming = message.direction === 'received'
         const sender = incoming ? message.sender : null
+        const senderAddress = incoming ? message.senderAddress : null
         const status = incoming ? DELIVERY[message.delivery] : { text: 'Queued on Relay', tone: 'success' as const }
         return (
           <Collapsible
@@ -52,8 +53,8 @@ export function Inbox({
                 <Row gap="xs" wrap>
                   <Badge tone={status.tone}>{status.text}</Badge>
                   {incoming && message.shortened ? <Text muted size="xs">Excerpt</Text> : null}
-                  {sender && onMessage ? (
-                    <Button variant="outline" onPress={() => onMessage(sender)}>Message sender</Button>
+                  {senderAddress && onMessage ? (
+                    <Button variant="outline" onPress={() => onMessage(senderAddress)}>Message sender</Button>
                   ) : null}
                 </Row>
               </Stack>

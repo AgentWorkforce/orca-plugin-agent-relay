@@ -28,6 +28,7 @@ export type RelayInboxMessage = {
   id: string
   conversationId: string
   sender: string
+  senderAddress: string | null
   text: string
   shortened?: boolean
   delivery: 'queued' | 'admitted' | 'unconfirmed' | 'ignored'
@@ -36,7 +37,7 @@ export type RelayInboxMessage = {
 export type OrcaRelayHistory = {
   limited: boolean
   entries: (
-    | { kind: 'message'; role: string; text: string; shortened: boolean; origin: 'orca' | 'relay'; relayId?: string }
+    | { kind: 'message'; key: string; role: string; text: string; shortened: boolean; origin: 'orca' | 'relay'; relayId?: string }
     | { kind: 'tool' | 'approval' | 'question' | 'error' }
   )[]
 }

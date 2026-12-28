@@ -15,4 +15,4 @@ The root manifest declares the resident worker at `bridge/worker.mjs`. Import th
 
 The inbox's `conversationId` is Relay's underlying DM channel ID. An `admitted` DM has an Orca admission receipt. A `queued` DM is either awaiting a retry after Orca declined the prompt or waiting behind an earlier DM in its conversation. `unconfirmed` means Orca may have accepted the DM. `ignored` indicates an empty or already wrapped DM. The panel should render sender names, message text and transcript text as plain text.
 
-For a DM, use a bridged session ID, an exact roster address or recent inbox sender, and a unique UUID. To retry an uncertain send, use the same UUID, recipient and text. The bridge sends with that session’s Relay agent credential and keeps the credential in the worker.
+For a DM, use a bridged session ID, an exact roster address or recent inbox sender, and a unique UUID. The worker sends once per request ID and returns the same result to duplicate calls while it is running. If there is no receipt, check the Relay conversation before composing another DM. The worker sends with the selected session’s Relay agent credential.

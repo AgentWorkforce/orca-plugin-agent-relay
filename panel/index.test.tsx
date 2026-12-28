@@ -91,7 +91,7 @@ test('keeps the last successful data visible after a bridge error', async () => 
   }
 })
 
-test('sends from the selected registration and retries an uncertain send with its original request ID', async () => {
+test('keeps an unconfirmed send visible without making another send request', async () => {
   const sent: RelaySend[] = []
   const view = await mount(panel, {
     host: mockHost({
@@ -103,8 +103,7 @@ test('sends from the selected registration and retries an uncertain send with it
         'relay.inbox': messages,
         'relay.send': (input) => {
           sent.push(input)
-          if (sent.length === 1) throw new Error('connection interrupted')
-          return { id: '102', conversationId: 'conversation-remote' }
+          throw new Error('connection interrupted')
         }
       }
     })
@@ -116,13 +115,15 @@ test('sends from the selected registration and retries an uncertain send with it
     await view.press({ role: 'button', text: 'Send' })
     assert.equal(view.valueOf({ label: 'Message' }), '  I can review this.  ')
     assert.equal(sent.length, 1)
+    assert.ok(view.find({ label: 'Delivery unconfirmed' }))
     await view.press({ role: 'button', text: 'Send' })
-    assert.deepEqual(sent, [sent[0], sent[0]])
+    assert.equal(sent.length, 1)
     assert.equal(sent[0].sessionId, sessions[0].id)
     assert.equal(sent[0].recipient, 'orca-teammate')
     assert.equal(sent[0].text, 'I can review this.')
-    assert.ok(view.find({ text: 'Queued on Relay' }))
-    assert.ok(view.find({ text: 'I can review this.' }))
+    assert.equal(view.find({ text: 'Queued on Relay' }), null)
+    await view.press({ role: 'button', text: 'Close' })
+    assert.equal(view.find({ label: 'Message' }), null)
     assert.deepEqual(view.errors, [])
     assert.deepEqual(view.warnings, [])
     assert.deepEqual(view.refusals, [])
@@ -134,6 +135,7 @@ test('sends from the selected registration and retries an uncertain send with it
 test('keeps full text for only the expanded history entry', async () => {
   const transcript = Array.from({ length: 50 }, (_, index) => ({
     kind: 'message' as const,
+    key: `fixture-${index}`,
     role: 'assistant',
     origin: 'orca' as const,
     shortened: true,
@@ -193,6 +195,91 @@ test('can browse Orca peers beyond the first roster page', async () => {
     assert.ok(view.find({ label: 'Teammate 199' }))
     assert.deepEqual(view.errors, [])
     assert.deepEqual(view.warnings, [])
+  } finally {
+    await view.unmount()
+  }
+})
+
+test('keeps the expanded transcript entry when another message arrives', async () => {
+  let entries = history.entries
+  const view = await mount(panel, {
+    host: mockHost({
+      requests: {
+        'relay.status': status,
+        'relay.sessions': sessions,
+        'relay.roster': roster,
+        'relay.history': () => ({ ...history, entries }),
+        'relay.inbox': messages
+      }
+    })
+  })
+  try {
+    const older = view.findAll({ type: 'Collapsible' })[1]
+    await view.toggle(older)
+    entries = [...entries, {
+      kind: 'message', key: 'history-3', role: 'assistant', text: 'New update.', origin: 'orca', shortened: false
+    }]
+    await view.press({ label: 'Reload Relay view' })
+    assert.ok(view.find({ type: 'Text', text: 'The settings panel is ready.' }))
+    assert.equal(view.find({ type: 'Text', text: 'New update.' }), null)
+  } finally {
+    await view.unmount()
+  }
+})
+
+test('finds a worktree relationship across local session pages', async () => {
+  const firstPage = [
+    sessions[0],
+    ...Array.from({ length: RELAY_PAGE_SIZE - 1 }, (_, index) => ({
+      ...sessions[2],
+      id: `unrelated-${index}`,
+      title: `Other chat ${index}`
+    }))
+  ]
+  const view = await mount(panel, {
+    host: mockHost({
+      requests: {
+        'relay.status': status,
+        'relay.sessions': ({ offset }) => offset === 0 ? firstPage : [sessions[1]],
+        'relay.roster': roster,
+        'relay.history': history,
+        'relay.inbox': messages
+      }
+    })
+  })
+  try {
+    await view.press({ role: 'button', text: 'Review the settings change' })
+    assert.equal(view.valueOf({ label: 'Local session' }), sessions[1].id)
+    assert.ok(view.find({ role: 'button', text: 'Plan the settings change' }))
+  } finally {
+    await view.unmount()
+  }
+})
+
+test('uses the full inbox sender address for a direct reply', async () => {
+  const senderAddress = `${'a'.repeat(128)}-peer`
+  const sent: RelaySend[] = []
+  const view = await mount(panel, {
+    host: mockHost({
+      requests: {
+        'relay.status': status,
+        'relay.sessions': sessions,
+        'relay.roster': roster,
+        'relay.history': history,
+        'relay.inbox': [{ ...messages[0], senderAddress, sender: senderAddress.slice(0, 128) }],
+        'relay.send': (input) => {
+          sent.push(input)
+          return { id: '102', conversationId: 'conversation-remote' }
+        }
+      }
+    })
+  })
+  try {
+    await view.select({ label: 'Agent Relay views' }, 'inbox')
+    await view.press({ role: 'button', text: 'Message sender' })
+    await view.type({ label: 'Message' }, 'Reviewed')
+    await view.press({ role: 'button', text: 'Send' })
+    assert.equal(sent[0].recipient, senderAddress)
   } finally {
     await view.unmount()
   }

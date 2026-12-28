@@ -32,7 +32,7 @@ The bridge uses scoped agent credentials for inbox access. Its private state liv
 
 Open **Agent Relay** in Orca’s right sidebar. Select a local chat and use **History** to see its transcript and the other selected sessions in the same worktree. The development context shows the repository when Orca provides it. Relay prompts in the transcript carry their message IDs.
 
-**Inbox** shows recently observed Relay DMs and their delivery state. Choose **Message sender** to start a direct message. **Roster** lists other Orca bridge registrations in the configured Relay workspace. Use a registered local chat as the sender and choose **Message** beside a teammate. A queued receipt means Relay accepted the DM. Native Codex inboxes are managed by Agent Relay Desktop.
+**Inbox** shows recently observed Relay DMs and their delivery state. Choose **Message sender** to start a direct message. **Roster** lists other Orca bridge registrations in the configured Relay workspace. Use a registered local chat as the sender and choose **Message** beside a teammate. A queued receipt means Relay accepted the DM. If delivery is unconfirmed, check the Relay conversation before composing another DM. Native Codex inboxes are managed by Agent Relay Desktop.
 
 ## Delivery and history
 

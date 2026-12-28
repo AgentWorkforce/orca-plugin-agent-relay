@@ -58,7 +58,7 @@ export function SessionHistory({ history, sessionId }: { history: History | unde
       {history.limited ? <Text muted size="sm">Showing recent messages.</Text> : null}
       {messages.length === 0 ? <Text muted>No session messages.</Text> : null}
       {messages.slice().reverse().map((entry, index) => {
-        const key = `history-${index}-${entry.relayId ?? entry.role}`
+        const key = entry.key
         const selection = read(historySelection)
         const open = selection?.sessionId === sessionId ? selection.key === key : index === 0
         return (

@@ -47,8 +47,8 @@ export const roster: OrcaRelayAgent[] = [
 export const history: OrcaRelayHistory = {
   limited: true,
   entries: [
-    { kind: 'message', role: 'assistant', text: 'The settings panel is ready.', origin: 'orca', shortened: false },
-    { kind: 'message', role: 'user', text: 'Please review the settings panel.', origin: 'relay', shortened: false, relayId: '101' }
+    { kind: 'message', key: 'history-1', role: 'assistant', text: 'The settings panel is ready.', origin: 'orca', shortened: false },
+    { kind: 'message', key: 'history-2', role: 'user', text: 'Please review the settings panel.', origin: 'relay', shortened: false, relayId: '101' }
   ]
 }
 
@@ -57,6 +57,7 @@ export const messages: RelayInboxMessage[] = [
     id: '101',
     conversationId: 'conversation-remote',
     sender: 'orca-teammate',
+    senderAddress: 'orca-teammate',
     text: 'Please review the settings panel.',
     delivery: 'admitted'
   }

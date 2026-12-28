@@ -41,7 +41,9 @@ async function fixture(t, loseReply = false, refuseReplay = false) {
   const acknowledgements = new Set();
   const relayCalls = [];
   const sentMessages = new Map();
+  const acceptedMessages = [];
   let failAck = false;
+  let loseSendReceipt = false;
   let replay = false;
   const server = createServer(async (request, response) => {
     const url = new URL(request.url, 'http://127.0.0.1');
@@ -84,10 +86,17 @@ async function fixture(t, loseReply = false, refuseReplay = false) {
       if (previous) return reply(previous.receipt, 201);
       const receipt = {
         conversation_id: conversationId,
-        message: { id: '2001', agent_id: agent.id },
+        message: { id: String(2001 + acceptedMessages.length), agent_id: agent.id },
         to: body.to,
       };
-      sentMessages.set(key, { sender: agent.name, body, receipt });
+      const accepted = { sender: agent.name, body, receipt };
+      acceptedMessages.push(accepted);
+      if (loseSendReceipt) {
+        loseSendReceipt = false;
+        request.socket.destroy();
+        return;
+      }
+      sentMessages.set(key, accepted);
       return reply(receipt, 201);
     }
     const ack = pathname.match(/^\/v1\/messages\/(\d+)\/read$/);
@@ -129,9 +138,10 @@ async function fixture(t, loseReply = false, refuseReplay = false) {
       bridge = new SessionBridge({ config, orca, relay, state: await openState(statePath) });
       return bridge;
     },
-    stop, registrations, deliveries, acknowledgements, relayCalls, sentMessages,
+    stop, registrations, deliveries, acknowledgements, relayCalls, sentMessages, acceptedMessages,
     calls: async () => JSON.parse(await readFile(cliState, 'utf8')).calls,
     failNextAck: () => { failAck = true; },
+    loseNextSendReceipt: () => { loseSendReceipt = true; },
     replayAll: () => { replay = true; },
   };
 }
@@ -274,7 +284,7 @@ test('a replay-only compatibility refusal cannot authorize a fresh Orca prompt',
   assert.equal(setup.acknowledgements.size, 0);
 });
 
-test('sends a DM through the selected bridged agent and reuses the Relay idempotency key', async (t) => {
+test('sends a DM through the selected bridged agent and returns its cached receipt', async (t) => {
   const setup = await fixture(t);
   const bridge = await setup.start();
   await bridge.sync();
@@ -293,7 +303,35 @@ test('sends a DM through the selected bridged agent and reuses the Relay idempot
     },
   });
   await assert.rejects(bridge.send({ ...input, sessionId: nativeId }), { code: 'unavailable' });
-  await assert.rejects(bridge.send({ ...input, recipient: 'other' }), { code: 'not_found' });
+  await assert.rejects(bridge.send({ ...input, recipient: 'other' }), { code: 'invalid_params' });
+  await assert.rejects(bridge.send({
+    ...input, recipient: 'other', requestId: 'a70bee3d-a158-46ef-ad20-675011462084',
+  }), { code: 'not_found' });
   await assert.rejects(bridge.send({ ...input, text: '' }), { code: 'invalid_params' });
-  assert.equal(setup.relayCalls.filter(({ pathname }) => pathname === '/v1/dm').length, 2);
+  assert.equal(setup.relayCalls.filter(({ pathname }) => pathname === '/v1/dm').length, 1);
+});
+
+
+test('uses the exact sender and does not resend after Relay commits but loses its receipt', async (t) => {
+  const setup = await fixture(t);
+  const bridge = await setup.start();
+  await bridge.sync();
+  const firstHistoryKey = bridge.histories.get(sessionId).entries[0].key;
+  const sender = `${'a'.repeat(128)}-other-user`;
+  setup.deliveries.set('ours-0', [message(1, 'Please review this', sender)]);
+  await bridge.sync();
+  assert.equal(bridge.histories.get(sessionId).entries[0].key, firstHistoryKey);
+  const inbound = bridge.inboxes.get(sessionId)[0];
+  assert.equal(inbound.sender, sender.slice(0, 128));
+  assert.equal(inbound.senderAddress, sender);
+
+  setup.loseNextSendReceipt();
+  const input = { sessionId, recipient: inbound.senderAddress, text: 'Reviewed', requestId };
+  await assert.rejects(bridge.send(input), /fetch failed/);
+  bridge.inboxes.set(sessionId, []);
+  await assert.rejects(bridge.send(input), /fetch failed/);
+  assert.equal(setup.acceptedMessages.length, 1);
+  assert.deepEqual(setup.acceptedMessages[0].body, { to: sender, text: 'Reviewed' });
+  assert.equal(setup.sentMessages.size, 0);
+  assert.equal(setup.relayCalls.filter(({ pathname }) => pathname === '/v1/dm').length, 1);
 });

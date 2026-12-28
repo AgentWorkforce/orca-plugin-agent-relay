@@ -37,7 +37,6 @@ type Overview = {
   status: BridgeStatus
   sessions: OrcaRelaySession[]
   roster: OrcaRelayAgent[]
-  sessionOffset: number
   rosterOffset: number
 }
 
@@ -48,9 +47,8 @@ type SessionDetail = {
 }
 
 type Draft = Omit<RelaySend, 'requestId'> & {
-  requestId: string | null
   pending: boolean
-  error: string | null
+  unconfirmed: boolean
 }
 
 type SentMessage = RelaySendReceipt & Pick<RelaySend, 'sessionId' | 'recipient' | 'text'>
@@ -73,6 +71,22 @@ const STATUS = {
   ready: { label: 'Connected', tone: 'success' }
 } as const
 
+function localSession(sessions: OrcaRelaySession[]) {
+  const offset = read(sessionPage)
+  return activeSession(sessions.slice(offset, offset + RELAY_PAGE_SIZE), read(selectedId))
+}
+
+async function loadSessions(options: { signal: AbortSignal; timeoutMs: number }) {
+  const sessions = new Map<string, OrcaRelaySession>()
+  for (let offset = 0; ; offset += RELAY_PAGE_SIZE) {
+    const page = await plugin.request('relay.sessions', { offset }, options)
+    const previous = sessions.size
+    for (const session of page) sessions.set(session.id, session)
+    if (page.length < RELAY_PAGE_SIZE || sessions.size === previous) break
+  }
+  return [...sessions.values()]
+}
+
 export function setup(ctx: PanelContext) {
   let loading = false
   let reload = false
@@ -87,16 +101,21 @@ export function setup(ctx: PanelContext) {
     }
     loading = true
     try {
-      const sessionOffset = read(sessionPage)
       const rosterOffset = read(rosterPage)
       const [status, sessions, roster] = await Promise.all([
         plugin.request('relay.status', {}, options),
-        plugin.request('relay.sessions', { offset: sessionOffset }, options),
+        loadSessions(options),
         plugin.request('relay.roster', { offset: rosterOffset }, options)
       ])
       if (ctx.signal.aborted) return
-      set(overview, { status, sessions, roster, sessionOffset, rosterOffset })
-      const session = activeSession(sessions, read(selectedId))
+      set(overview, { status, sessions, roster, rosterOffset })
+      const preferred = read(selectedId)
+      const selectedIndex = sessions.findIndex((session) => session.id === preferred)
+      const lastPage = Math.floor(Math.max(0, sessions.length - 1) / RELAY_PAGE_SIZE) * RELAY_PAGE_SIZE
+      set(sessionPage, selectedIndex < 0
+        ? Math.min(read(sessionPage), lastPage)
+        : Math.floor(selectedIndex / RELAY_PAGE_SIZE) * RELAY_PAGE_SIZE)
+      const session = localSession(sessions)
       if (!session) {
         set(details, null)
       } else {
@@ -106,7 +125,7 @@ export function setup(ctx: PanelContext) {
           plugin.request('relay.inbox', input, options)
         ])
         if (ctx.signal.aborted) return
-        if (activeSession(sessions, read(selectedId))?.id === session.id) {
+        if (localSession(sessions)?.id === session.id) {
           set(details, { id: session.id, history, messages })
         }
       }
@@ -138,52 +157,50 @@ export function setup(ctx: PanelContext) {
 }
 
 function selectSession(id: string) {
+  if (read(draftMessage)) return
+  const index = read(overview)?.sessions.findIndex((session) => session.id === id) ?? -1
+  if (index >= 0) set(sessionPage, Math.floor(index / RELAY_PAGE_SIZE) * RELAY_PAGE_SIZE)
   set(selectedId, id)
   read(refreshAction)()
 }
 
 function compose(session: OrcaRelaySession, recipient: string) {
   if (read(draftMessage)) return
-  set(draftMessage, { sessionId: session.id, recipient, text: '', requestId: null, pending: false, error: null })
+  set(draftMessage, { sessionId: session.id, recipient, text: '', pending: false, unconfirmed: false })
 }
 
 async function sendDraft() {
   const draft = read(draftMessage)
-  if (!draft || draft.pending || !draft.text.trim()) return
+  if (!draft || draft.pending || draft.unconfirmed || !draft.text.trim()) return
   const { sessionId, recipient, text } = draft
-  const requestId = draft.requestId ?? globalThis.crypto.randomUUID()
-  set(draftMessage, { ...draft, pending: true, requestId, error: null })
+  const requestId = globalThis.crypto.randomUUID()
+  set(draftMessage, { ...draft, pending: true })
   try {
     const receipt = await plugin.request('relay.send', { sessionId, recipient, text: text.trim(), requestId })
     update(sentMessages, (messages) => [{ ...receipt, sessionId, recipient, text: text.trim() }, ...messages].slice(0, 30))
     set(draftMessage, null)
     set(activeTab, 'inbox')
   } catch {
-    set(draftMessage, {
-      ...draft,
-      pending: false,
-      requestId,
-      error: 'Relay did not confirm the send. Retry this draft to use the same request.'
-    })
+    set(draftMessage, { ...draft, pending: false, unconfirmed: true })
   }
 }
 
 function PageControls({
-  label, offset, length, pending, onPage
+  label, offset, hasNext, pending, onPage
 }: {
   label: string
   offset: number
-  length: number
+  hasNext: boolean
   pending: boolean
   onPage: (offset: number) => void
 }) {
-  if (offset === 0 && length < RELAY_PAGE_SIZE) return null
+  if (offset === 0 && !hasNext) return null
   return (
     <Row gap="xs" justify="between" wrap>
       <Button disabled={pending || offset === 0} variant="ghost" onPress={() => onPage(offset - RELAY_PAGE_SIZE)}>
         Previous {label}
       </Button>
-      <Button disabled={pending || length < RELAY_PAGE_SIZE} variant="ghost" onPress={() => onPage(offset + RELAY_PAGE_SIZE)}>
+      <Button disabled={pending || !hasNext} variant="ghost" onPress={() => onPage(offset + RELAY_PAGE_SIZE)}>
         Next {label}
       </Button>
     </Row>
@@ -192,7 +209,9 @@ function PageControls({
 
 export default function RelayPanel() {
   const data = read(overview)
-  const session = activeSession(data?.sessions ?? [], read(selectedId))
+  const sessionOffset = read(sessionPage)
+  const localOptions = data?.sessions.slice(sessionOffset, sessionOffset + RELAY_PAGE_SIZE) ?? []
+  const session = activeSession(localOptions, read(selectedId))
   const draft = read(draftMessage)
   const sender = draft ? data?.sessions.find((item) => item.id === draft.sessionId) : undefined
   const sent = read(sentMessages).filter((message) => message.sessionId === session?.id)
@@ -230,7 +249,7 @@ export default function RelayPanel() {
         <Select
           label="Local session"
           value={session.id}
-          options={data.sessions.map((item) => ({ value: item.id, label: sessionTitle(item) }))}
+          options={localOptions.map((item) => ({ value: item.id, label: sessionTitle(item) }))}
           disabled={Boolean(draft)}
           onChange={selectSession}
         />
@@ -238,10 +257,11 @@ export default function RelayPanel() {
       {data ? (
         <PageControls
           label="local sessions"
-          offset={data.sessionOffset}
-          length={data.sessions.length}
-          pending={Boolean(draft) || (!failed && data.sessionOffset !== read(sessionPage))}
+          offset={sessionOffset}
+          hasNext={data.sessions.length > sessionOffset + RELAY_PAGE_SIZE}
+          pending={Boolean(draft)}
           onPage={(offset) => {
+            if (read(draftMessage)) return
             set(sessionPage, offset)
             selectSession('')
           }}
@@ -254,15 +274,12 @@ export default function RelayPanel() {
           draft={draft.text}
           pending={draft.pending}
           available={session?.id === draft.sessionId && Boolean(session.address) && !failed}
-          error={draft.error}
-          onChange={(text) => set(draftMessage, {
-            ...draft,
-            text,
-            requestId: text.trim() === draft.text.trim() ? draft.requestId : null,
-            error: null
-          })}
+          unconfirmed={draft.unconfirmed}
+          onChange={(text) => update(draftMessage, (current) =>
+            !current || current.pending || current.unconfirmed ? current : { ...current, text }
+          )}
           onSend={() => void sendDraft()}
-          onCancel={() => set(draftMessage, null)}
+          onCancel={() => update(draftMessage, (current) => current?.pending ? current : null)}
         />
       ) : null}
       <Tabs label="Agent Relay views" value={read(activeTab)} onChange={(tab) => set(activeTab, tab)}>
@@ -289,7 +306,7 @@ export default function RelayPanel() {
               <PageControls
                 label="roster page"
                 offset={data.rosterOffset}
-                length={data.roster.length}
+                hasNext={data.roster.length === RELAY_PAGE_SIZE}
                 pending={!failed && data.rosterOffset !== read(rosterPage)}
                 onPage={(offset) => {
                   set(rosterPage, offset)
