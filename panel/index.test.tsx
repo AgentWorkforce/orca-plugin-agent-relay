@@ -1,3 +1,4 @@
+import { RELAY_PAGE_SIZE } from '../bridge/protocol'
 import type { RelaySend } from '../bridge/protocol'
 import { assert, mockHost, mount, test } from 'orca/testing'
 import * as panel from './index'
@@ -154,9 +155,42 @@ test('keeps full text for only the expanded history entry', async () => {
     assert.equal(view.find({ type: 'Text', text: transcript[48].text }), null)
     const entries = view.findAll({ type: 'Collapsible' })
     assert.equal(entries.length, 50)
-    await view.toggle(entries[1], true)
+    await view.toggle(entries[1])
     assert.ok(view.find({ type: 'Text', text: transcript[48].text }))
     assert.equal(view.find({ type: 'Text', text: transcript[49].text }), null)
+    assert.deepEqual(view.errors, [])
+    assert.deepEqual(view.warnings, [])
+  } finally {
+    await view.unmount()
+  }
+})
+
+test('can browse Orca peers beyond the first roster page', async () => {
+  const firstPage = Array.from({ length: RELAY_PAGE_SIZE }, (_, index) => ({
+    ...roster[1],
+    id: `agent-${index}`,
+    address: `orca-remote-${index}`,
+    name: `Teammate ${index}`
+  }))
+  const view = await mount(panel, {
+    host: mockHost({
+      requests: {
+        'relay.status': status,
+        'relay.sessions': sessions,
+        'relay.roster': ({ offset }) => offset === 0 ? firstPage : [roster[1]],
+        'relay.history': history,
+        'relay.inbox': messages
+      }
+    })
+  })
+  try {
+    await view.select({ label: 'Agent Relay views' }, 'roster')
+    assert.ok(view.find({ label: 'Teammate 199' }))
+    await view.press({ role: 'button', text: 'Next roster page' })
+    assert.ok(view.find({ label: 'Remote teammate' }))
+    assert.equal(view.find({ label: 'Teammate 199' }), null)
+    await view.press({ role: 'button', text: 'Previous roster page' })
+    assert.ok(view.find({ label: 'Teammate 199' }))
     assert.deepEqual(view.errors, [])
     assert.deepEqual(view.warnings, [])
   } finally {

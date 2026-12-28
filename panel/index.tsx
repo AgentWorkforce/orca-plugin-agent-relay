@@ -1,6 +1,7 @@
 import {
   atom,
   Badge,
+  Button,
   Callout,
   EmptyState,
   IconButton,
@@ -17,6 +18,7 @@ import {
   update,
   type PanelContext
 } from 'orca'
+import { RELAY_PAGE_SIZE } from '../bridge/protocol'
 import type {
   BridgeStatus,
   OrcaRelayAgent,
@@ -35,6 +37,8 @@ type Overview = {
   status: BridgeStatus
   sessions: OrcaRelaySession[]
   roster: OrcaRelayAgent[]
+  sessionOffset: number
+  rosterOffset: number
 }
 
 type SessionDetail = {
@@ -57,6 +61,8 @@ const sentMessages = atom<SentMessage[]>([])
 const overview = atom<Overview | null>(null)
 const details = atom<SessionDetail | null>(null)
 const selectedId = atom('')
+const sessionPage = atom(0)
+const rosterPage = atom(0)
 const activeTab = atom('history')
 const refreshError = atom(false)
 const refreshAction = atom(() => {})
@@ -81,13 +87,15 @@ export function setup(ctx: PanelContext) {
     }
     loading = true
     try {
+      const sessionOffset = read(sessionPage)
+      const rosterOffset = read(rosterPage)
       const [status, sessions, roster] = await Promise.all([
         plugin.request('relay.status', {}, options),
-        plugin.request('relay.sessions', {}, options),
-        plugin.request('relay.roster', {}, options)
+        plugin.request('relay.sessions', { offset: sessionOffset }, options),
+        plugin.request('relay.roster', { offset: rosterOffset }, options)
       ])
       if (ctx.signal.aborted) return
-      set(overview, { status, sessions, roster })
+      set(overview, { status, sessions, roster, sessionOffset, rosterOffset })
       const session = activeSession(sessions, read(selectedId))
       if (!session) {
         set(details, null)
@@ -160,6 +168,28 @@ async function sendDraft() {
   }
 }
 
+function PageControls({
+  label, offset, length, pending, onPage
+}: {
+  label: string
+  offset: number
+  length: number
+  pending: boolean
+  onPage: (offset: number) => void
+}) {
+  if (offset === 0 && length < RELAY_PAGE_SIZE) return null
+  return (
+    <Row gap="xs" justify="between" wrap>
+      <Button disabled={pending || offset === 0} variant="ghost" onPress={() => onPage(offset - RELAY_PAGE_SIZE)}>
+        Previous {label}
+      </Button>
+      <Button disabled={pending || length < RELAY_PAGE_SIZE} variant="ghost" onPress={() => onPage(offset + RELAY_PAGE_SIZE)}>
+        Next {label}
+      </Button>
+    </Row>
+  )
+}
+
 export default function RelayPanel() {
   const data = read(overview)
   const session = activeSession(data?.sessions ?? [], read(selectedId))
@@ -205,6 +235,18 @@ export default function RelayPanel() {
           onChange={selectSession}
         />
       ) : null}
+      {data ? (
+        <PageControls
+          label="local sessions"
+          offset={data.sessionOffset}
+          length={data.sessions.length}
+          pending={Boolean(draft) || (!failed && data.sessionOffset !== read(sessionPage))}
+          onPage={(offset) => {
+            set(sessionPage, offset)
+            selectSession('')
+          }}
+        />
+      ) : null}
       {draft && data ? (
         <Composer
           recipient={draft.recipient}
@@ -241,7 +283,21 @@ export default function RelayPanel() {
           <Inbox session={session} messages={detail?.messages} sent={sent} onMessage={openComposer} />
         </Tab>
         <Tab value="roster" label="Roster">
-          <Roster agents={teammates(data?.roster ?? [], data?.sessions ?? [])} onMessage={openComposer} />
+          <Stack gap="sm">
+            <Roster agents={teammates(data?.roster ?? [], data?.sessions ?? [])} onMessage={openComposer} />
+            {data ? (
+              <PageControls
+                label="roster page"
+                offset={data.rosterOffset}
+                length={data.roster.length}
+                pending={!failed && data.rosterOffset !== read(rosterPage)}
+                onPage={(offset) => {
+                  set(rosterPage, offset)
+                  read(refreshAction)()
+                }}
+              />
+            ) : null}
+          </Stack>
         </Tab>
       </Tabs>
     </Stack>

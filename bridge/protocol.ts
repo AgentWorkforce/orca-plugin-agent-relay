@@ -50,6 +50,7 @@ export type RelaySend = {
 
 export type RelaySendReceipt = { id: string; conversationId: string }
 
+export const RELAY_PAGE_SIZE = 200
 export const MAX_RELAY_MESSAGE_LENGTH = 4000
 
 declare module 'orca' {

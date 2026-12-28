@@ -6,7 +6,7 @@ The root manifest declares the resident worker at `bridge/worker.mjs`. Import th
 | --- | --- | --- |
 | `relay.status` | `{}` | Bridge phase, latest poll timestamp and problem descriptions |
 | `relay.sessions` | `{ offset? }` | Selected Orca chat sessions, with `route` and exact Relay address when bridged |
-| `relay.roster` | `{ offset? }` | Bridge registrations from the entire configured workspace, including other Orca users |
+| `relay.roster` | `{ offset? }` | Other Orca bridge registrations in the configured workspace, including other users |
 | `relay.inbox` | `{ sessionId }` | Up to 50 recently observed DMs for one local bridge registration, most recent observations first |
 | `relay.send` | `{ sessionId, recipient, text, requestId }` | Relay message and conversation IDs from an accepted send |
 | `relay.history` | `{ sessionId }` | Up to 50 Orca transcript entries with `limited`, or `null` until history is available |
