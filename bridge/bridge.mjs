@@ -4,6 +4,7 @@ const prefix = '[Agent Relay DM ';
 const idPattern = /^[a-zA-Z0-9][a-zA-Z0-9_-]{7,127}$/;
 const heartbeatInterval = 45_000;
 const maxText = 2_500;
+const recentAcknowledgements = 512;
 
 function classifyHistory(history) {
   return {
@@ -80,7 +81,10 @@ export class SessionBridge {
         sessions.set(id, session);
         if (!native) {
           const needsAttention = await attempt(`Relay sync failed for ${id}`, () => this.syncSession(session));
-          if (needsAttention) problems.push(`Orca delivery needs attention for ${id}`);
+          if (needsAttention) problems.push(`Orca delivery was declined for ${id}`);
+          for (const [key, pending] of Object.entries(this.getSession(id)?.pending ?? {})) {
+            problems.push(`Unconfirmed Relay DM ${pending.id} in channel ${key.slice(3)} for Orca session ${id}`);
+          }
         }
         const history = await attempt(`Orca history unavailable for ${id}`, () => this.orca.history(id));
         if (history) this.histories.set(id, classifyHistory(history));
@@ -112,7 +116,7 @@ export class SessionBridge {
   async update(id, change) {
     await this.state.update(({ sessions }) => {
       if (!Object.hasOwn(sessions, id)) {
-        sessions[id] = { registration: null, conversations: {} };
+        sessions[id] = { registration: null, pending: {}, settled: {} };
       }
       change(sessions[id]);
     });
@@ -131,59 +135,62 @@ export class SessionBridge {
       await this.relay.heartbeat(registration.token);
       this.heartbeats.set(id, Date.now());
     }
-    const unread = await this.relay.unread(registration);
+    for (const [messageId, record] of Object.entries(this.getSession(id).settled)) {
+      if (this.stopping) return false;
+      if (!record.acked) await this.acknowledge(id, registration.token, messageId);
+    }
+    const messages = await this.relay.deliveries(registration);
     const inbox = new Map(this.inboxes.get(id)?.map((message) => [message.id, message]));
-    let needsAttention = false;
-    for (const summary of unread) {
-      if (this.stopping) return needsAttention;
-      const conversation = this.getSession(id).conversations[`dm:${summary.conversation_id}`];
-      if (conversation?.ackPending) {
-        await this.acknowledge(id, registration.token, summary.conversation_id, conversation.handledThrough);
-      }
-      const messages = await this.relay.messages(registration, summary, conversation?.handledThrough);
-      let blocked = false;
-      for (const message of messages) {
-        if (this.stopping) return needsAttention;
-        const result = blocked ? 'queued' : await this.deliver(id, message);
-        if (result !== 'admitted' && result !== 'ignored') blocked = true;
-        if (result === 'unconfirmed' || result === 'refused') needsAttention = true;
-        inbox.set(message.id, {
-          ...message,
-          sender: String(message.sender).slice(0, 128),
-          text: message.text.slice(0, maxText),
-          shortened: message.text.length > maxText,
-          delivery: result === 'refused' ? 'queued' : result,
-        });
-        this.inboxes.set(id, [...inbox.values()]
-          .sort((a, b) => BigInt(a.id) > BigInt(b.id) ? -1 : 1)
-          .slice(0, 50));
-        if (result === 'admitted' || result === 'ignored') {
-          await this.acknowledge(id, registration.token, message.conversationId, message.id);
-        }
+    const blocked = new Set();
+    let refused = false;
+    for (const message of messages) {
+      if (this.stopping) break;
+      const { conversationId } = message;
+      const result = blocked.has(conversationId) ? 'queued' : await this.deliver(id, message);
+      if (result === 'unconfirmed' || result === 'refused') blocked.add(conversationId);
+      if (result === 'refused') refused = true;
+      inbox.set(message.id, {
+        ...message,
+        sender: String(message.sender).slice(0, 128),
+        text: message.text.slice(0, maxText),
+        shortened: message.text.length > maxText,
+        delivery: result === 'refused' ? 'queued' : result,
+      });
+      this.inboxes.set(id, [...inbox.values()]
+        .sort((a, b) => BigInt(a.id) > BigInt(b.id) ? -1 : 1)
+        .slice(0, 50));
+      if (result === 'admitted' || result === 'ignored') {
+        await this.acknowledge(id, registration.token, message.id);
       }
     }
-    return needsAttention;
+    return refused;
   }
 
-  async updateConversation(id, conversationId, change) {
-    await this.update(id, (session) => {
-      const key = `dm:${conversationId}`;
-      session.conversations[key] ??= { handledThrough: null, ackPending: false, pending: null };
-      change(session.conversations[key]);
+  async acknowledge(id, token, messageId) {
+    if (this.getSession(id).settled[messageId].acked) return;
+    try {
+      await this.relay.acknowledge(token, messageId);
+    } catch (error) {
+      if (error.status !== 404) throw error;
+    }
+    await this.update(id, ({ settled }) => {
+      settled[messageId].acked = Date.now();
+      const acknowledged = Object.entries(settled).filter(([, delivery]) => delivery.acked);
+      if (acknowledged.length > recentAcknowledgements) {
+        acknowledged.sort(([, a], [, b]) => b.acked - a.acked);
+        for (const [oldMessageId] of acknowledged.slice(recentAcknowledgements)) delete settled[oldMessageId];
+      }
     });
-  }
-
-  async acknowledge(id, token, conversationId, messageId) {
-    await this.relay.acknowledge(token, messageId);
-    await this.updateConversation(id, conversationId, (current) => { current.ackPending = false; });
   }
 
   async deliver(id, message) {
     const { conversationId, id: messageId } = message;
-    const previous = this.getSession(id).conversations[`dm:${conversationId}`];
-    const save = (change) => this.updateConversation(id, conversationId, change);
-    const retry = previous?.pending;
-    if (retry && retry.id !== messageId) return 'unconfirmed';
+    const session = this.getSession(id);
+    if (Object.hasOwn(session.settled, messageId)) return session.settled[messageId].status;
+
+    const key = `dm:${conversationId}`;
+    const retry = session.pending[key];
+    if (retry && retry.id !== messageId) return 'queued';
     const text = formatMessage(message);
     let transcriptConfirmed = false;
     if (retry && !retry.request) {
@@ -196,27 +203,29 @@ export class SessionBridge {
     const ignored = !message.text.trim() || message.text.startsWith(prefix);
     if (!ignored && !transcriptConfirmed) {
       // Reserve the DM before Orca can accept it. After an ambiguous failure,
-      // only a receipt replay can confirm the earlier send.
-      await save((current) => { current.pending = { id: messageId, request: retry?.request ?? null }; });
+      // only a receipt replay or an exact transcript match can confirm the send.
+      await this.update(id, ({ pending }) => {
+        pending[key] = { id: messageId, request: retry?.request ?? null };
+      });
       try {
         await this.orca.deliver(id, text, retry?.request);
       } catch (error) {
         if (error.refused) {
-          await save((current) => { current.pending = null; });
+          await this.update(id, ({ pending }) => { delete pending[key]; });
           return 'refused';
         }
         if (error.retryRequest && !retry) {
-          await save((current) => { current.pending.request = error.retryRequest; });
+          await this.update(id, ({ pending }) => { pending[key].request = error.retryRequest; });
         }
         return 'unconfirmed';
       }
     }
-    await save((current) => {
-      current.handledThrough = messageId;
-      current.ackPending = true;
-      current.pending = null;
+    const result = ignored ? 'ignored' : 'admitted';
+    await this.update(id, ({ pending, settled }) => {
+      settled[messageId] = { status: result, acked: false };
+      delete pending[key];
     });
-    return ignored ? 'ignored' : 'admitted';
+    return result;
   }
 
   async disconnect(id) {

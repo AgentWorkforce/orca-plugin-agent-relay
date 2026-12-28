@@ -54,9 +54,8 @@ test('operator resolution is limited to the specified unconfirmed delivery', asy
   try {
     await state.update(({ sessions }) => {
       sessions['test-session'] = {
-        conversations: {
-          'dm:test-conversation': { handledThrough: '1001', ackPending: false, pending: { id: '1002', request: null } },
-        },
+        pending: { 'dm:test-conversation': { id: '1002', request: null } },
+        settled: { 1001: { status: 'admitted', acked: true } },
       };
     });
   } finally {
@@ -69,8 +68,9 @@ test('operator resolution is limited to the specified unconfirmed delivery', asy
   await resolve('1002');
   state = await openState(statePath);
   try {
-    assert.deepEqual(state.data.sessions['test-session'].conversations['dm:test-conversation'], {
-      handledThrough: '1002', ackPending: true, pending: null,
+    assert.deepEqual(state.data.sessions['test-session'], {
+      pending: {},
+      settled: { 1001: { status: 'admitted', acked: true }, 1002: { status: 'admitted', acked: false } },
     });
   } finally {
     await state.close();

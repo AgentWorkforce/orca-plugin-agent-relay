@@ -1,5 +1,4 @@
 const source = 'orca-agent-relay';
-const pageSize = 100;
 
 export function relayBase(raw) {
   const url = new URL(raw);
@@ -43,7 +42,9 @@ export class RelayClient {
     const payload = await response.json();
     if (!response.ok || payload?.ok !== true) {
       // The upstream error body can contain credentials or message text.
-      throw new Error(`Relay request failed (HTTP ${response.status})`);
+      const error = new Error(`Relay request failed (HTTP ${response.status})`);
+      error.status = response.status;
+      throw error;
     }
     return payload.data;
   }
@@ -79,46 +80,25 @@ export class RelayClient {
     await this.request('/agents/disconnect', { token, method: 'POST', body: {} });
   }
 
-  async unread(agent) {
-    const inbox = await this.request('/inbox', { token: agent.token });
-    return array(inbox?.unread_dms);
-  }
-
-  async messages(agent, summary, after) {
-    const { conversation_id: conversationId } = summary;
-    if (typeof conversationId !== 'string') {
-      throw new Error('Invalid Relay inbox summary');
-    }
-    const messages = [];
-    const highWater = summary.last_message?.id;
-    if (!/^[0-9]{1,20}$/.test(highWater ?? '')) {
-      throw new Error('Invalid Relay inbox watermark');
-    }
-    if (after && BigInt(after) >= BigInt(highWater)) return messages;
-
-    // The engine reads unread counts and latest IDs separately. Walk the
-    // ordered range from our own durable cursor so a new DM cannot hide an older one.
-    let before = (BigInt(highWater) + 1n).toString().padStart(highWater.length, '0');
-    for (;;) {
-      const params = new URLSearchParams({ limit: String(pageSize), before });
-      if (after) params.set('after', after);
-      const page = array(await this.request(
-        `/dm/${encodeURIComponent(conversationId)}/messages?${params}`, { token: agent.token },
-      ));
-      for (const message of page) {
-        if (!/^[0-9]{1,20}$/.test(message.id ?? '') || BigInt(message.id) >= BigInt(before) ||
-            (after && BigInt(message.id) <= BigInt(after)) ||
-            typeof message.agent_id !== 'string' || typeof message.text !== 'string') {
-          throw new Error('Invalid Relay DM page');
-        }
-        before = message.id;
-        if (message.agent_id !== agent.id) {
-          messages.push({ id: message.id, conversationId, sender: message.agent_name ?? '', text: message.text });
-        }
+  async deliveries(agent) {
+    // Relay's durable queue keeps individual deliveries pending until they are
+    // acknowledged. Messages can commit out of order, so inbox cursors cannot
+    // substitute for the queue.
+    const pending = array(await this.request('/deliveries?limit=50', { token: agent.token }));
+    return pending.filter((item) => item.reason === 'dm').map((item) => {
+      const message = item.message;
+      if (item.agent_id !== agent.id || typeof item.channel_id !== 'string' || !item.channel_id ||
+          !/^[0-9]{1,20}$/.test(item.message_id ?? '') ||
+          message?.id !== item.message_id || typeof message.text !== 'string') {
+        throw new Error('Invalid Relay DM delivery');
       }
-      if (page.length < pageSize) break;
-    }
-    return messages.reverse();
+      return {
+        id: item.message_id,
+        conversationId: item.channel_id,
+        sender: message.agent_name ?? '',
+        text: message.text,
+      };
+    });
   }
 
   async acknowledge(token, id) {

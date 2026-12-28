@@ -42,7 +42,6 @@ async function fixture(t, loseReply = false, refuseReplay = false) {
   const relayCalls = [];
   let failAck = false;
   let replay = false;
-  let staleCount = false;
   const server = createServer(async (request, response) => {
     const url = new URL(request.url, 'http://127.0.0.1');
     const token = request.headers.authorization?.replace(/^Bearer /, '');
@@ -53,7 +52,7 @@ async function fixture(t, loseReply = false, refuseReplay = false) {
       response.writeHead(status, { 'Content-Type': 'application/json' });
       response.end(JSON.stringify({ ok: status < 400, data }));
     };
-    const { pathname, searchParams } = url;
+    const { pathname } = url;
     relayCalls.push({ method: request.method, pathname, token });
     if (token === workspaceKey && pathname === '/v1/agents') {
       if (request.method === 'POST') {
@@ -72,19 +71,11 @@ async function fixture(t, loseReply = false, refuseReplay = false) {
     if (!agent) return reply({}, 403);
     const conversationId = `conversation-${agent.id}`;
     const all = deliveries.get(agent.id) ?? [];
-    if (pathname === '/v1/inbox') {
-      const unread = all.filter((dm) => dm.agent_id !== agent.id && (replay || !acknowledgements.has(dm.id)));
-      return reply({
-        unread_dms: unread.length ? [{
-          conversation_id: conversationId, unread_count: staleCount ? 1 : unread.length, last_message: all.at(-1),
-        }] : [],
-      });
-    }
-    if (pathname === `/v1/dm/${conversationId}/messages`) {
-      const before = Number(searchParams.get('before'));
-      const limit = Number(searchParams.get('limit'));
-      const after = Number(searchParams.get('after'));
-      return reply(all.filter((dm) => Number(dm.id) < before && Number(dm.id) > after).reverse().slice(0, limit));
+    if (pathname === '/v1/deliveries') {
+      return reply(all.filter((dm) => dm.agent_id !== agent.id && (replay || !acknowledgements.has(dm.id)))
+        .map((dm) => ({
+          agent_id: agent.id, channel_id: conversationId, reason: 'dm', message_id: dm.id, message: dm,
+        })));
     }
     const ack = pathname.match(/^\/v1\/messages\/(\d+)\/read$/);
     if (ack) {
@@ -129,7 +120,6 @@ async function fixture(t, loseReply = false, refuseReplay = false) {
     calls: async () => JSON.parse(await readFile(cliState, 'utf8')).calls,
     failNextAck: () => { failAck = true; },
     replayAll: () => { replay = true; },
-    returnStaleCount: () => { staleCount = true; },
   };
 }
 
@@ -218,17 +208,19 @@ test('does not send a second prompt without either an Orca receipt or transcript
   assert.deepEqual(bridge.inboxes.get(sessionId).map((dm) => dm.delivery), ['queued', 'unconfirmed']);
 });
 
-test('keeps the older DM when the Relay inbox count predates the newest message', async (t) => {
+test('delivers a lower message ID that commits after a higher ID was acknowledged', async (t) => {
   const setup = await fixture(t);
   const bridge = await setup.start();
   await bridge.sync();
-  setup.returnStaleCount();
-  setup.deliveries.set('ours-0', [message(1, 'Older unread DM'), message(2, 'New after inbox count')]);
+  setup.deliveries.set('ours-0', [message(2, 'Higher ID commits first')]);
   await bridge.sync();
-  assert.deepEqual([...setup.acknowledgements], ['1001', '1002']);
+  assert.deepEqual([...setup.acknowledgements], ['1002']);
+  setup.deliveries.get('ours-0').push(message(1, 'Lower ID commits later'));
+  await bridge.sync();
+  assert.deepEqual([...setup.acknowledgements], ['1002', '1001']);
   const calls = await setup.calls();
-  assert.match(calls[0].text, /Older unread DM$/);
-  assert.match(calls[1].text, /New after inbox count$/);
+  assert.match(calls[0].text, /Higher ID commits first$/);
+  assert.match(calls[1].text, /Lower ID commits later$/);
 });
 
 test('retries a confirmed Orca refusal while preserving the order of the inbox', async (t) => {
