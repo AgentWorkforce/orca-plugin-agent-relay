@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Unit and integration tests
+        run: node --test bridge/test/*.test.mjs
+      - name: Validate the plugin with Orca
+        env:
+          ORCA_VERSION: v1.4.324
+        run: |
+          set -euo pipefail
+          asset=orca-runtime-linux-x64
+          runtime_dir="$(mktemp -d)"
+          base="https://github.com/stablyai/orca/releases/download/$ORCA_VERSION"
+          curl --fail --silent --show-error --location --retry 3 "$base/$asset" --output "$runtime_dir/$asset"
+          curl --fail --silent --show-error --location --retry 3 "$base/$asset.sha256" --output "$runtime_dir/$asset.sha256"
+          (cd "$runtime_dir" && sha256sum --check "$asset.sha256")
+          chmod +x "$runtime_dir/$asset"
+          "$runtime_dir/$asset" plugin validate .

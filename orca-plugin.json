@@ -1,0 +1,47 @@
+{
+  "$schema": "https://raw.githubusercontent.com/stablyai/orca/main/docs/schemas/plugins/orca-plugin.v2.schema.json",
+  "manifestVersion": 2,
+  "execution": "trusted-worker",
+  "id": "agent-relay",
+  "name": "Agent Relay",
+  "version": "0.1.0",
+  "description": "Connect Orca chats to your Agent Relay workspace.",
+  "repository": "https://github.com/AgentWorkforce/orca-plugin-agent-relay",
+  "engines": {
+    "orca": ">=1.4.324"
+  },
+  "main": "bridge/worker.mjs",
+  "contributes": {
+    "mcpServers": [
+      {
+        "name": "agent-relay",
+        "command": "agent-relay",
+        "args": [
+          "mcp"
+        ]
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "relay-status",
+        "text": "Agent Relay",
+        "icon": "plug",
+        "tooltip": "Agent Relay bridge status"
+      }
+    ],
+    "settings": [
+      {
+        "key": "configPath",
+        "type": "string",
+        "title": "Bridge configuration file",
+        "description": "Absolute path to the private Agent Relay bridge configuration on this host.",
+        "default": ""
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "settings:own"
+    }
+  ]
+}

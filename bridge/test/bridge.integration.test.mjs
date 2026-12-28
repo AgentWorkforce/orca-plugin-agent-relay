@@ -1,0 +1,212 @@
+import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import test from 'node:test';
+import { SessionBridge } from '../bridge.mjs';
+import { OrcaCli } from '../orca.mjs';
+import { RelayClient } from '../relay.mjs';
+import { openState } from '../state.mjs';
+
+const sessionId = 'a309ebd3-5920-471e-8b23-892d95025e83';
+const secondId = 'f6d790c4-599d-428e-9a4c-14c6f2f6280c';
+const nativeId = '11a3feb5-833d-4d55-96b5-bd053a6666f6';
+const requestId = '22a3feb5-833d-4d55-96b5-bd053a6666f6';
+const workspaceKey = 'test-workspace-key';
+const fakeOrca = fileURLToPath(new URL('./fake-orca.mjs', import.meta.url));
+const newSession = (orcaSessionId, agent) => ({
+  orcaSessionId, kind: 'chat', agent, worktreeId: 'worktree-01', workspace: 'repo-feature',
+  title: agent, state: 'done',
+});
+const message = (sequence, text, sender = 'peer-agent') => ({
+  id: String(1000 + sequence), agent_id: sender, agent_name: sender, text,
+});
+
+async function fixture(t, loseReply = false) {
+  const directory = await mkdtemp(join(tmpdir(), 'orca-relay-test-'));
+  const cliState = join(directory, 'orca.json');
+  const statePath = join(directory, 'bridge.json');
+  process.env.ORCA_RELAY_TEST_STATE = cliState;
+  await writeFile(cliState, JSON.stringify({
+    agents: [newSession(sessionId, 'claude'), newSession(secondId, 'pi'), newSession(nativeId, 'codex')],
+    history: { [sessionId]: [{ kind: 'message', role: 'assistant', text: 'Already in Orca' }] },
+    calls: [], loseReply, requestId,
+  }));
+
+  const registrations = [];
+  const deliveries = new Map();
+  const acknowledgements = new Set();
+  const relayCalls = [];
+  let failAck = false;
+  let replay = false;
+  const server = createServer(async (request, response) => {
+    const url = new URL(request.url, 'http://127.0.0.1');
+    const token = request.headers.authorization?.replace(/^Bearer /, '');
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const body = chunks.length ? JSON.parse(Buffer.concat(chunks)) : undefined;
+    const reply = (data, status = 200) => {
+      response.writeHead(status, { 'Content-Type': 'application/json' });
+      response.end(JSON.stringify({ ok: status < 400, data }));
+    };
+    const { pathname, searchParams } = url;
+    relayCalls.push({ method: request.method, pathname, token });
+    if (token === workspaceKey && pathname === '/v1/agents') {
+      if (request.method === 'POST') {
+        assert.equal(body.auto_join_general, false);
+        const registration = { ...body, id: `ours-${registrations.length}`, token: `token-${registrations.length}` };
+        registrations.push(registration);
+        return reply(registration, 201);
+      }
+      return reply([
+        ...registrations,
+        { id: 'remote', name: 'remote-orca', status: 'idle', metadata: { source: 'orca-agent-relay', provider: 'pi' } },
+        { id: 'unrelated', name: 'other', status: 'idle', metadata: {} },
+      ]);
+    }
+    const agent = registrations.find((registration) => registration.token === token);
+    if (!agent) return reply({}, 403);
+    const conversationId = `conversation-${agent.id}`;
+    const all = deliveries.get(agent.id) ?? [];
+    if (pathname === '/v1/inbox') {
+      const unread = all.filter((dm) => dm.agent_id !== agent.id && (replay || !acknowledgements.has(dm.id)));
+      return reply({
+        unread_dms: unread.length ? [{
+          conversation_id: conversationId, unread_count: unread.length, last_message: all.at(-1),
+        }] : [],
+      });
+    }
+    if (pathname === `/v1/dm/${conversationId}/messages`) {
+      const before = Number(searchParams.get('before'));
+      const limit = Number(searchParams.get('limit'));
+      return reply(all.filter((dm) => Number(dm.id) < before).reverse().slice(0, limit));
+    }
+    const ack = pathname.match(/^\/v1\/messages\/(\d+)\/read$/);
+    if (ack) {
+      if (failAck) {
+        failAck = false;
+        return reply({}, 503);
+      }
+      acknowledgements.add(ack[1]);
+      return reply({ message_id: ack[1] });
+    }
+    if (['/v1/agents/heartbeat', '/v1/agents/disconnect'].includes(pathname)) return reply({});
+    return reply({}, 404);
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+
+  const config = { worktreeIds: new Set(['worktree-01']), sessionIds: new Set(), bridgeCodex: false };
+  const relay = new RelayClient(`http://127.0.0.1:${server.address().port}`, workspaceKey);
+  const orca = new OrcaCli(fakeOrca);
+  let bridge;
+  const stop = async () => {
+    if (bridge) {
+      const current = bridge;
+      bridge = null;
+      await current.stop();
+    }
+  };
+  t.after(async () => {
+    try {
+      await stop();
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+  return {
+    async start() {
+      bridge = new SessionBridge({ config, orca, relay, state: await openState(statePath) });
+      return bridge;
+    },
+    stop, registrations, deliveries, acknowledgements, relayCalls,
+    calls: async () => JSON.parse(await readFile(cliState, 'utf8')).calls,
+    failNextAck: () => { failAck = true; },
+    replayAll: () => { replay = true; },
+  };
+}
+
+test('registers selected chat workers, wakes the right worker and syncs history without echo', async (t) => {
+  const fixtureState = await fixture(t);
+  const bridge = await fixtureState.start();
+  await Promise.all([bridge.sync(), bridge.sync()]);
+  assert.equal(fixtureState.registrations.length, 2);
+  assert.equal(bridge.sessions.get(nativeId).route, 'native');
+  assert.equal(bridge.sessions.get(nativeId).address, null);
+  assert.ok(bridge.roster.some((agent) => agent.address === 'remote-orca'));
+  assert.ok(!bridge.roster.some((agent) => agent.address === 'other'));
+  assert.ok(!JSON.stringify(bridge.roster).includes('token-'));
+
+  fixtureState.deliveries.set('ours-0', [
+    message(1, '--json=false\nPlease check build A'),
+    message(2, 'Sent from the same agent', 'ours-0'),
+    message(3, '[Agent Relay DM 7654 from peer]\nPreviously bridged'),
+  ]);
+  fixtureState.deliveries.set('ours-1', [message(4, 'Please check build B')]);
+  await bridge.sync();
+  const calls = await fixtureState.calls();
+  assert.deepEqual(calls.map((call) => call.id), [sessionId, secondId]);
+  assert.match(calls[0].text, /\[Agent Relay DM 1001 from peer-agent\]/);
+  assert.ok(calls[0].text.endsWith('--json=false\nPlease check build A'));
+  assert.deepEqual([...fixtureState.acknowledgements], ['1001', '1003', '1004']);
+  assert.deepEqual(bridge.histories.get(sessionId).entries.map((entry) => entry.origin), ['orca', 'relay']);
+  assert.equal(bridge.histories.get(sessionId).entries.at(-1).relayId, '1001');
+  assert.ok(bridge.inboxes.get(sessionId).some((dm) => dm.delivery === 'ignored'));
+  assert.ok(!fixtureState.relayCalls.some(({ pathname }) => pathname === '/v1/dm'));
+});
+
+test('persists admission before acknowledging and deduplicates replay after restart', async (t) => {
+  const setup = await fixture(t);
+  let bridge = await setup.start();
+  await bridge.sync();
+  setup.deliveries.set('ours-0', [message(1, 'Accept me once')]);
+  setup.failNextAck();
+  await bridge.sync();
+  assert.equal(bridge.status.phase, 'degraded');
+  assert.equal(setup.acknowledgements.size, 0);
+  await setup.stop();
+
+  bridge = await setup.start();
+  await bridge.sync();
+  setup.replayAll();
+  await bridge.sync();
+  assert.equal(setup.registrations.length, 2);
+  assert.equal((await setup.calls()).length, 1);
+  assert.ok(setup.acknowledgements.has('1001'));
+  assert.equal(bridge.status.phase, 'ready');
+});
+
+test('replays Orca receipts and leaves ambiguous deliveries unacknowledged', async (t) => {
+  const setup = await fixture(t, true);
+  const bridge = await setup.start();
+  await bridge.sync();
+  setup.deliveries.set('ours-0', [message(1, 'Recover the receipt'), message(2, 'Next in this conversation')]);
+  await bridge.sync();
+  assert.equal(bridge.status.phase, 'degraded');
+  assert.equal(setup.acknowledgements.size, 0);
+  assert.equal((await setup.calls()).length, 1);
+  await bridge.sync();
+  const calls = await setup.calls();
+  assert.deepEqual(calls.map((call) => call.retry), [undefined, requestId, undefined]);
+  assert.equal(calls[0].text, calls[1].text);
+  assert.equal(bridge.histories.get(sessionId).entries.filter((entry) => entry.relayId === '1001').length, 1);
+  assert.deepEqual([...setup.acknowledgements], ['1001', '1002']);
+});
+
+test('does not send a second prompt when Orca loses the reply without a request ID', async (t) => {
+  const setup = await fixture(t, 'unknown');
+  let bridge = await setup.start();
+  await bridge.sync();
+  setup.deliveries.set('ours-0', [message(1, 'Ambiguous'), message(2, 'Hold my place')]);
+  await bridge.sync();
+  await setup.stop();
+  bridge = await setup.start();
+  await bridge.sync();
+  assert.equal((await setup.calls()).length, 1);
+  assert.equal(setup.acknowledgements.size, 0);
+  assert.deepEqual(bridge.inboxes.get(sessionId).map((dm) => dm.delivery), ['queued', 'unconfirmed']);
+});
