@@ -9,6 +9,7 @@ export type OrcaRelaySession = {
   title: string | null
   provider: string | null
   workspace: string
+  repo?: string
   worktreeId: string
   status: string
   route: 'bridge' | 'native'
@@ -40,12 +41,24 @@ export type OrcaRelayHistory = {
   )[]
 }
 
+export type RelaySend = {
+  sessionId: string
+  recipient: string
+  text: string
+  requestId: string
+}
+
+export type RelaySendReceipt = { id: string; conversationId: string }
+
+export const MAX_RELAY_MESSAGE_LENGTH = 4000
+
 declare module 'orca' {
   interface PluginRequests {
     'relay.status': { input: Record<string, never>; output: BridgeStatus }
     'relay.sessions': { input: { offset?: number }; output: OrcaRelaySession[] }
     'relay.roster': { input: { offset?: number }; output: OrcaRelayAgent[] }
     'relay.inbox': { input: { sessionId: string }; output: RelayInboxMessage[] }
+    'relay.send': { input: RelaySend; output: RelaySendReceipt }
     'relay.history': { input: { sessionId: string }; output: OrcaRelayHistory | null }
   }
 }

@@ -5,7 +5,7 @@
   "id": "agent-relay",
   "name": "Agent Relay",
   "version": "0.1.0",
-  "description": "Connect Orca chats to your Agent Relay workspace.",
+  "description": "Find related Orca sessions and stay connected to your Agent Relay workspace.",
   "repository": "https://github.com/AgentWorkforce/orca-plugin-agent-relay",
   "engines": {
     "orca": ">=1.4.324"
@@ -37,11 +37,21 @@
         "description": "Absolute path to the private Agent Relay bridge configuration on this host.",
         "default": ""
       }
+    ],
+    "panels": [
+      {
+        "id": "agent-relay",
+        "title": "Agent Relay",
+        "icon": "activity",
+        "entry": "panel/index.tsx",
+        "ui": "components"
+      }
     ]
   },
   "capabilities": [
     {
       "kind": "settings:own"
     }
-  ]
+  ],
+  "pluginApi": 1
 }

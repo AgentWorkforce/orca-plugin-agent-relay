@@ -22,6 +22,10 @@ export default function activate(orca) {
   orca.panels.handle('relay.sessions', (input) => page([...(bridge?.sessions.values() ?? [])], input));
   orca.panels.handle('relay.roster', (input) => page(bridge?.roster ?? [], input));
   orca.panels.handle('relay.inbox', (input) => selected(bridge?.inboxes, input) ?? []);
+  orca.panels.handle('relay.send', (input) => {
+    if (!bridge) throw Object.assign(new Error('Agent Relay is not connected'), { code: 'unavailable' });
+    return bridge.send(input);
+  });
   orca.panels.handle('relay.history', (input) => selected(bridge?.histories, input) ?? null);
 
   async function tick() {

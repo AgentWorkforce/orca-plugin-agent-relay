@@ -1,0 +1,45 @@
+name: Orca panel
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  panel:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install Orca CLI
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ORCA_VERSION: v1.4.324
+        run: |
+          case "$(uname -m)" in
+            arm64) archive="Orca-${ORCA_VERSION#v}-arm64-mac.zip" ;;
+            x86_64) archive="Orca-${ORCA_VERSION#v}-mac.zip" ;;
+            *) exit 1 ;;
+          esac
+          gh release download "$ORCA_VERSION" --repo stablyai/orca \
+            --pattern "$archive" --dir "$RUNNER_TEMP"
+          unzip -q "$RUNNER_TEMP/$archive" -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/Orca.app/Contents/Resources/bin" >> "$GITHUB_PATH"
+      - name: Validate and inspect plugin
+        run: |
+          orca plugin validate .
+          orca plugin inspect .
+      - name: Type-check the panel
+        run: |
+          orca plugin types .
+          npm exec --yes --package typescript@5.9.3 -- tsc -p tsconfig.panel.json
+      - name: Test worker and panel
+        run: |
+          orca plugin test .
+          orca plugin check .

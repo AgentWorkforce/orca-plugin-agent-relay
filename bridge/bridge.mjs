@@ -1,4 +1,5 @@
 import { agentName } from './state.mjs';
+import { MAX_RELAY_MESSAGE_LENGTH } from './protocol.ts';
 
 const prefix = '[Agent Relay DM ';
 const idPattern = /^[a-zA-Z0-9][a-zA-Z0-9_-]{7,127}$/;
@@ -75,7 +76,7 @@ export class SessionBridge {
         const native = row.agent === 'codex' && !this.config.bridgeCodex;
         const session = {
           id, title: row.title ?? null, provider: row.agent ?? null, workspace: row.workspace,
-          worktreeId: row.worktreeId, status: row.state, route: native ? 'native' : 'bridge',
+          worktreeId: row.worktreeId, ...(typeof row.repo === 'string' ? { repo: row.repo } : {}), status: row.state, route: native ? 'native' : 'bridge',
           address: native ? null : this.getSession(id)?.registration?.address ?? null,
         };
         sessions.set(id, session);
@@ -226,6 +227,29 @@ export class SessionBridge {
       delete pending[key];
     });
     return result;
+  }
+
+  async send(input) {
+    const { sessionId, recipient, text, requestId } = input ?? {};
+    if (typeof sessionId !== 'string') {
+      throw Object.assign(new Error('Missing Orca session ID'), { code: 'invalid_params' });
+    }
+    const session = this.sessions.get(sessionId);
+    const registration = this.state.data.sessions[sessionId]?.registration;
+    if (this.stopping || session?.route !== 'bridge' || !registration) {
+      throw Object.assign(new Error('Select a registered Orca session'), { code: 'unavailable' });
+    }
+    if (typeof recipient !== 'string' || !recipient || recipient === registration.address ||
+        typeof text !== 'string' || !text.trim() || text.length > MAX_RELAY_MESSAGE_LENGTH ||
+        typeof requestId !== 'string' || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(requestId)) {
+      throw Object.assign(new Error('Invalid Relay message'), { code: 'invalid_params' });
+    }
+    const reachable = this.roster.some((entry) => entry.address === recipient) ||
+      this.inboxes.get(sessionId)?.some((message) => message.sender === recipient);
+    if (!reachable) {
+      throw Object.assign(new Error('Recipient is unavailable'), { code: 'not_found' });
+    }
+    return this.relay.send(registration, { recipient, text, requestId });
   }
 
   async disconnect(id) {
