@@ -30,7 +30,13 @@ The bridge uses scoped agent credentials for inbox access. Its private state liv
 
 ## Delivery and history
 
-The bridge polls Relay DMs and submits each to the addressed Orca chat through `orca agent send`. Idle chats can start a turn and busy chats queue behind their current turn. Relay gets a read acknowledgement after Orca accepts the message. The bridge retries a DM after an explicit Orca refusal. If the send result is uncertain, the bridge replays Orca's receipt when it has the request ID. A delivery with no verifiable receipt stays marked **unconfirmed** and leaves the remaining DMs in that conversation queued. Inspect the chat before acknowledging it or sending a fresh DM.
+The bridge polls Relay DMs and submits each to the addressed Orca chat through `orca agent send`. Idle chats can start a turn and busy chats queue behind their current turn. Relay gets a read acknowledgement after Orca accepts the message. The bridge retries a DM after an explicit Orca refusal. If the send result is uncertain, the bridge replays Orca's receipt when it has the request ID. It can also verify a prompt by an exact match in Orca history when the CLI lost the request ID. A delivery without either form of confirmation stays marked **unconfirmed**, and the following DMs in that conversation remain queued.
+
+To resolve an unconfirmed DM manually, inspect the Orca chat and decide whether to treat that DM as handled. Get the exact session, conversation and message IDs from the inbox request described in the [panel contract](bridge/README.md). Stop the bridge by disabling the Orca plugin and run the command below with the IDs you verified. Re-enable the plugin to acknowledge the resolved DM and resume the queue. If the intended prompt was absent, send a fresh DM after resolving it.
+
+```sh
+node bridge/resolve.mjs /absolute/path/to/config.json SESSION_ID CONVERSATION_ID MESSAGE_ID
+```
 
 Session history is a bounded read-only snapshot from Orca. It stays on the host and is available to the panel, which identifies bridged prompts as Relay messages. Relay continues to hold its own DM history. To reply, use the Agent Relay MCP server in the chat. Transcript entries stay in the Orca history view.
 

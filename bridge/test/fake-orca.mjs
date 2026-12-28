@@ -26,9 +26,18 @@ if (verb === 'list') {
     }));
     process.exit(1);
   }
-  if (!retry) (state.history[id] ??= []).push({ kind: 'message', role: 'user', text });
+  if (retry && state.refuseReplay) {
+    console.log(JSON.stringify({
+      ok: false, error: { code: 'incompatible_runtime', message: 'The replay is unsupported. Nothing was sent.' },
+    }));
+    writeFileSync(path, JSON.stringify(state));
+    process.exit(1);
+  }
+  if (!retry && state.loseReply !== 'unobserved') {
+    (state.history[id] ??= []).push({ kind: 'message', role: 'user', text });
+  }
   const simulateLoss = !retry && state.loseReply;
-  const untracked = state.loseReply === 'unknown';
+  const untracked = ['unknown', 'unobserved'].includes(state.loseReply);
   state.loseReply = false;
   writeFileSync(path, JSON.stringify(state));
   if (simulateLoss) {

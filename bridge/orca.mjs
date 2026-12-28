@@ -33,7 +33,10 @@ export class OrcaCli {
       return payload.result;
     }
     const error = new Error(`Orca agent ${verb} failed`);
-    error.refused = verb === 'send' && payload?.ok === false &&
+    // Replay-level compatibility errors can say that nothing was sent even
+    // when the original request reached the chat.
+    error.refused = verb === 'send' && !args.some((arg) => arg.startsWith('--retry-request=')) &&
+      payload?.ok === false &&
       typeof payload.error?.message === 'string' && payload.error.message.endsWith('Nothing was sent.');
     const requestId = payload?.error?.data?.orchestrationRequestId;
     error.retryRequest = requestIdPattern.test(requestId ?? '') ? requestId : undefined;

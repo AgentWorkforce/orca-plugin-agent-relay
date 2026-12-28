@@ -183,15 +183,23 @@ export class SessionBridge {
     const previous = this.getSession(id).conversations[`dm:${conversationId}`];
     const save = (change) => this.updateConversation(id, conversationId, change);
     const retry = previous?.pending;
-    if (retry && (retry.id !== messageId || !retry.request)) return 'unconfirmed';
+    if (retry && retry.id !== messageId) return 'unconfirmed';
+    const text = formatMessage(message);
+    let transcriptConfirmed = false;
+    if (retry && !retry.request) {
+      const history = await this.orca.history(id).catch(() => null);
+      transcriptConfirmed = history?.entries.some((entry) =>
+        entry.kind === 'message' && entry.role === 'user' && !entry.shortened && entry.text === text);
+      if (!transcriptConfirmed) return 'unconfirmed';
+    }
 
     const ignored = !message.text.trim() || message.text.startsWith(prefix);
-    if (!ignored) {
+    if (!ignored && !transcriptConfirmed) {
       // Reserve the DM before Orca can accept it. After an ambiguous failure,
       // only a receipt replay can confirm the earlier send.
       await save((current) => { current.pending = { id: messageId, request: retry?.request ?? null }; });
       try {
-        await this.orca.deliver(id, formatMessage(message), retry?.request);
+        await this.orca.deliver(id, text, retry?.request);
       } catch (error) {
         if (error.refused) {
           await save((current) => { current.pending = null; });

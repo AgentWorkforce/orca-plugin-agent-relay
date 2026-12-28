@@ -25,7 +25,7 @@ const message = (sequence, text, sender = 'peer-agent') => ({
   id: String(1000 + sequence), agent_id: sender, agent_name: sender, text,
 });
 
-async function fixture(t, loseReply = false) {
+async function fixture(t, loseReply = false, refuseReplay = false) {
   const directory = await mkdtemp(join(tmpdir(), 'orca-relay-test-'));
   const cliState = join(directory, 'orca.json');
   const statePath = join(directory, 'bridge.json');
@@ -33,7 +33,7 @@ async function fixture(t, loseReply = false) {
   await writeFile(cliState, JSON.stringify({
     agents: [newSession(sessionId, 'claude'), newSession(secondId, 'pi'), newSession(nativeId, 'codex')],
     history: { [sessionId]: [{ kind: 'message', role: 'assistant', text: 'Already in Orca' }] },
-    calls: [], loseReply, requestId,
+    calls: [], loseReply, refuseReplay, requestId,
   }));
 
   const registrations = [];
@@ -204,8 +204,8 @@ test('replays Orca receipts and leaves ambiguous deliveries unacknowledged', asy
   assert.deepEqual([...setup.acknowledgements], ['1001', '1002']);
 });
 
-test('does not send a second prompt when Orca loses the reply without a request ID', async (t) => {
-  const setup = await fixture(t, 'unknown');
+test('does not send a second prompt without either an Orca receipt or transcript proof', async (t) => {
+  const setup = await fixture(t, 'unobserved');
   let bridge = await setup.start();
   await bridge.sync();
   setup.deliveries.set('ours-0', [message(1, 'Ambiguous'), message(2, 'Hold my place')]);
@@ -243,4 +243,28 @@ test('retries a confirmed Orca refusal while preserving the order of the inbox',
   assert.deepEqual([...setup.acknowledgements], ['1001', '1002']);
   assert.equal((await setup.calls()).length, 3);
   assert.deepEqual(bridge.histories.get(sessionId).entries.slice(-2).map((entry) => entry.relayId), ['1001', '1002']);
+});
+
+test('uses the Orca transcript to resolve a lost admission receipt without resending', async (t) => {
+  const setup = await fixture(t, 'unknown');
+  const bridge = await setup.start();
+  await bridge.sync();
+  setup.deliveries.set('ours-0', [message(1, 'Appears in Orca despite losing the reply')]);
+  await bridge.sync();
+  assert.equal(setup.acknowledgements.size, 0);
+  await bridge.sync();
+  assert.deepEqual([...setup.acknowledgements], ['1001']);
+  assert.equal((await setup.calls()).length, 1);
+});
+
+test('a replay-only compatibility refusal cannot authorize a fresh Orca prompt', async (t) => {
+  const setup = await fixture(t, true, true);
+  const bridge = await setup.start();
+  await bridge.sync();
+  setup.deliveries.set('ours-0', [message(1, 'May already be admitted')]);
+  await bridge.sync();
+  await bridge.sync();
+  await bridge.sync();
+  assert.deepEqual((await setup.calls()).map((call) => call.retry), [undefined, requestId, requestId]);
+  assert.equal(setup.acknowledgements.size, 0);
 });
