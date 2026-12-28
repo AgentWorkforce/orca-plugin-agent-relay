@@ -25,13 +25,14 @@ export class RelayClient {
     this.workspaceKey = workspaceKey;
   }
 
-  async request(path, { token = this.workspaceKey, method = 'GET', body } = {}) {
+  async request(path, { token = this.workspaceKey, method = 'GET', body, idempotencyKey } = {}) {
     const response = await fetch(`${this.base}/v1${path}`, {
       method,
       redirect: 'error',
       signal: AbortSignal.timeout(10_000),
       headers: {
         Authorization: `Bearer ${token}`,
+        ...(idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {}),
         ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
       },
       body: body === undefined ? undefined : JSON.stringify(body),
@@ -99,6 +100,23 @@ export class RelayClient {
         text: message.text,
       };
     });
+  }
+
+  async send(registration, { recipient, text, requestId }) {
+    const payload = await this.request('/dm', {
+      token: registration.token,
+      method: 'POST',
+      body: { to: recipient, text },
+      idempotencyKey: requestId,
+    });
+    const messageId = payload?.message?.id ?? payload?.id;
+    const sender = payload?.message?.agent_id ?? payload?.from_agent_id;
+    if (sender !== registration.id || typeof messageId !== 'string' || !messageId ||
+        typeof payload?.conversation_id !== 'string' || !payload.conversation_id ||
+        (payload.to !== undefined && payload.to !== recipient)) {
+      throw new Error('Invalid Relay send receipt');
+    }
+    return { id: messageId, conversationId: payload.conversation_id };
   }
 
   async acknowledge(token, id) {

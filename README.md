@@ -28,6 +28,12 @@ System-default native Codex chats on a Relay-supported host use [existing Relay 
 
 The bridge uses scoped agent credentials for inbox access. Its private state lives next to the configuration and preserves the session mapping and delivery journal across restarts. Keep that state file across updates. One Orca host worker can own each state file at a time. A lost registration response or a rotated workspace key can require a fresh registration. Use the workspace's ordinary Relay management tools to retire unreachable registrations.
 
+## Use the sidebar
+
+Open **Agent Relay** in Orca’s right sidebar. Select a local chat and use **History** to see its transcript and the other selected sessions in the same worktree. The development context shows the repository when Orca provides it. Relay prompts in the transcript carry their message IDs.
+
+**Inbox** shows recently observed Relay DMs and their delivery state. Choose **Message sender** to start a direct message. **Roster** lists other Orca bridge registrations in the configured Relay workspace. Use a registered local chat as the sender and choose **Message** beside a teammate. A queued receipt means Relay accepted the DM. If delivery is unconfirmed, check the Relay conversation before composing another DM. Native Codex inboxes are managed by Agent Relay Desktop.
+
 ## Delivery and history
 
 The bridge polls Relay's durable DM delivery queue and submits each to the addressed Orca chat through `orca agent send`. Idle chats can start a turn and busy chats queue behind their current turn. Relay gets a read acknowledgement after Orca accepts the message. The bridge retries a DM after an explicit Orca refusal. If the send result is uncertain, the bridge replays Orca's receipt when it has the request ID. It can also verify a prompt by an exact match in Orca history when the CLI lost the request ID. A delivery without either form of confirmation stays marked **unconfirmed**, and the following DMs in that conversation remain queued.
@@ -47,4 +53,6 @@ See the [panel contract](bridge/README.md) for request names, response shapes an
 ```sh
 node --test bridge/test/*.test.mjs
 orca plugin validate .
+orca plugin test .
+orca plugin check .
 ```

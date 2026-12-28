@@ -1,5 +1,6 @@
 import { SessionBridge } from './bridge.mjs';
 import { OrcaCli } from './orca.mjs';
+import { RELAY_PAGE_SIZE } from './protocol.ts';
 import { RelayClient } from './relay.mjs';
 import { configFrom, openState } from './state.mjs';
 
@@ -17,11 +18,18 @@ export default function activate(orca) {
   orca.panels.handle('relay.status', () => bridge?.status ?? status);
   const page = (items, input) => {
     const offset = Number.isSafeInteger(input?.offset) && input.offset >= 0 ? input.offset : 0;
-    return items.slice(offset, offset + 200);
+    return items.slice(offset, offset + RELAY_PAGE_SIZE);
   };
   orca.panels.handle('relay.sessions', (input) => page([...(bridge?.sessions.values() ?? [])], input));
-  orca.panels.handle('relay.roster', (input) => page(bridge?.roster ?? [], input));
+  orca.panels.handle('relay.roster', (input) => {
+    const local = new Set([...(bridge?.sessions.values() ?? [])].map((session) => session.address));
+    return page((bridge?.roster ?? []).filter((agent) => !local.has(agent.address)), input);
+  });
   orca.panels.handle('relay.inbox', (input) => selected(bridge?.inboxes, input) ?? []);
+  orca.panels.handle('relay.send', (input) => {
+    if (!bridge) throw Object.assign(new Error('Agent Relay is not connected'), { code: 'unavailable' });
+    return bridge.send(input);
+  });
   orca.panels.handle('relay.history', (input) => selected(bridge?.histories, input) ?? null);
 
   async function tick() {

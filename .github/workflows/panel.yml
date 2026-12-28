@@ -1,0 +1,43 @@
+name: Orca panel
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  panel:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install the released Orca CLI
+        env:
+          ORCA_VERSION: '1.4.324'
+          ORCA_SHA256: 'd7fd0b130f3731cd451f0a308643bd5bbc0cc6eb8107d7c18a18f0240bfec140'
+        run: |
+          archive="$RUNNER_TEMP/orca-server-linux-x64.tar.gz"
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://github.com/stablyai/orca/releases/download/v$ORCA_VERSION/orca-server-linux-x64.tar.gz" \
+            --output "$archive"
+          echo "$ORCA_SHA256  $archive" | sha256sum --check
+          tar -xzf "$archive" -C "$RUNNER_TEMP"
+          echo "ORCA_CLI=$RUNNER_TEMP/orca-server-$ORCA_VERSION-linux-x64/orcad/out/cli/index.js" >> "$GITHUB_ENV"
+      - name: Validate and inspect the plugin
+        run: |
+          node "$ORCA_CLI" plugin validate .
+          node "$ORCA_CLI" plugin inspect .
+      - name: Type-check the panel
+        run: |
+          node "$ORCA_CLI" plugin types .
+          npm exec --yes --package typescript@5.9.3 -- tsc -p tsconfig.panel.json
+      - name: Test the worker and panel
+        run: |
+          node "$ORCA_CLI" plugin test .
+          node "$ORCA_CLI" plugin check .
