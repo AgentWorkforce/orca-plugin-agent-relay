@@ -15,8 +15,12 @@ export default function activate(orca) {
   const selected = (map, input) => typeof input?.sessionId === 'string' ? map?.get(input.sessionId) : undefined;
 
   orca.panels.handle('relay.status', () => bridge?.status ?? status);
-  orca.panels.handle('relay.sessions', () => [...(bridge?.sessions.values() ?? [])]);
-  orca.panels.handle('relay.roster', () => bridge?.roster ?? []);
+  const page = (items, input) => {
+    const offset = Number.isSafeInteger(input?.offset) && input.offset >= 0 ? input.offset : 0;
+    return items.slice(offset, offset + 200);
+  };
+  orca.panels.handle('relay.sessions', (input) => page([...(bridge?.sessions.values() ?? [])], input));
+  orca.panels.handle('relay.roster', (input) => page(bridge?.roster ?? [], input));
   orca.panels.handle('relay.inbox', (input) => selected(bridge?.inboxes, input) ?? []);
   orca.panels.handle('relay.history', (input) => selected(bridge?.histories, input) ?? null);
 

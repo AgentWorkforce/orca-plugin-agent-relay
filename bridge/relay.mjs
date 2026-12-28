@@ -67,7 +67,7 @@ export class RelayClient {
       address: agent.name,
       name: agent.name,
       status: agent.status,
-      provider: typeof agent.metadata.provider === 'string' ? agent.metadata.provider : null,
+      provider: typeof agent.metadata.provider === 'string' ? agent.metadata.provider.slice(0, 128) : null,
     }));
   }
 
@@ -84,9 +84,9 @@ export class RelayClient {
     return array(inbox?.unread_dms);
   }
 
-  async messages(agent, summary) {
-    const { conversation_id: conversationId, unread_count: unreadCount } = summary;
-    if (typeof conversationId !== 'string' || !Number.isSafeInteger(unreadCount) || unreadCount < 1) {
+  async messages(agent, summary, after) {
+    const { conversation_id: conversationId } = summary;
+    if (typeof conversationId !== 'string') {
       throw new Error('Invalid Relay inbox summary');
     }
     const messages = [];
@@ -94,25 +94,29 @@ export class RelayClient {
     if (!/^[0-9]{1,20}$/.test(highWater ?? '')) {
       throw new Error('Invalid Relay inbox watermark');
     }
+    if (after && BigInt(after) >= BigInt(highWater)) return messages;
+
+    // The engine reads unread counts and latest IDs separately. Walk the
+    // ordered range from our own durable cursor so a new DM cannot hide an older one.
     let before = (BigInt(highWater) + 1n).toString().padStart(highWater.length, '0');
-    while (messages.length < unreadCount) {
+    for (;;) {
       const params = new URLSearchParams({ limit: String(pageSize), before });
+      if (after) params.set('after', after);
       const page = array(await this.request(
         `/dm/${encodeURIComponent(conversationId)}/messages?${params}`, { token: agent.token },
       ));
       for (const message of page) {
         if (!/^[0-9]{1,20}$/.test(message.id ?? '') || BigInt(message.id) >= BigInt(before) ||
+            (after && BigInt(message.id) <= BigInt(after)) ||
             typeof message.agent_id !== 'string' || typeof message.text !== 'string') {
           throw new Error('Invalid Relay DM page');
         }
         before = message.id;
-        if (message.agent_id !== agent.id && messages.length < unreadCount) {
+        if (message.agent_id !== agent.id) {
           messages.push({ id: message.id, conversationId, sender: message.agent_name ?? '', text: message.text });
         }
       }
-      if (page.length < pageSize) {
-        break;
-      }
+      if (page.length < pageSize) break;
     }
     return messages.reverse();
   }

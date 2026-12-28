@@ -18,6 +18,14 @@ if (verb === 'list') {
   const text = read('text');
   const retry = read('retry-request');
   state.calls.push({ id, text, retry });
+  if (state.loseReply === 'refused') {
+    state.loseReply = false;
+    writeFileSync(path, JSON.stringify(state));
+    console.log(JSON.stringify({
+      ok: false, error: { code: 'agent_unavailable', message: 'The chat is reopening. Nothing was sent.' },
+    }));
+    process.exit(1);
+  }
   if (!retry) (state.history[id] ??= []).push({ kind: 'message', role: 'user', text });
   const simulateLoss = !retry && state.loseReply;
   const untracked = state.loseReply === 'unknown';

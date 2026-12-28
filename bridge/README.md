@@ -5,11 +5,11 @@ The root manifest declares the resident worker at `bridge/worker.mjs`. Import th
 | Request | Input | Result |
 | --- | --- | --- |
 | `relay.status` | `{}` | Bridge phase, latest poll timestamp and problem descriptions |
-| `relay.sessions` | `{}` | Selected Orca chat sessions, with `route` and exact Relay address when bridged |
-| `relay.roster` | `{}` | Bridge registrations from the entire configured workspace, including other Orca users |
+| `relay.sessions` | `{ offset? }` | Selected Orca chat sessions, with `route` and exact Relay address when bridged |
+| `relay.roster` | `{ offset? }` | Bridge registrations from the entire configured workspace, including other Orca users |
 | `relay.inbox` | `{ sessionId }` | Up to 50 recently observed DMs for one local bridge registration, most recent observations first |
 | `relay.history` | `{ sessionId }` | Up to 50 Orca transcript entries with `limited`, or `null` until history is available |
 
-`sessionId` is the bare ID returned by `relay.sessions`. The bridge polls again ten seconds after each completed pass. Native Relay Codex identities are discoverable via Relay's own roster and do not appear in `relay.roster` without the bridge registration marker. Local histories for selected native chats are available with the same panel request.
+`sessionId` is the bare ID returned by `relay.sessions`. The bridge polls again ten seconds after each completed pass. Session and roster requests return up to 200 rows per page. Use offsets 0, 200 and so on until a page has fewer than 200 rows. Inbox and transcript text can be shortened for transport, as indicated by each entry's `shortened` field. Native Relay Codex identities are discoverable via Relay's own roster and do not appear in `relay.roster` without the bridge registration marker. Local histories for selected native chats are available with the same panel request.
 
-An `admitted` DM has an Orca admission receipt. A `queued` DM is behind an unconfirmed DM in its conversation. `unconfirmed` means Orca may have accepted the DM. `ignored` indicates an empty or already wrapped DM. The panel should render sender names, message text and transcript text as plain text.
+An `admitted` DM has an Orca admission receipt. A `queued` DM is either awaiting a retry after Orca declined the prompt or waiting behind an earlier DM in its conversation. `unconfirmed` means Orca may have accepted the DM. `ignored` indicates an empty or already wrapped DM. The panel should render sender names, message text and transcript text as plain text.

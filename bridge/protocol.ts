@@ -28,6 +28,7 @@ export type RelayInboxMessage = {
   conversationId: string
   sender: string
   text: string
+  shortened?: boolean
   delivery: 'queued' | 'admitted' | 'unconfirmed' | 'ignored'
 }
 
@@ -42,8 +43,8 @@ export type OrcaRelayHistory = {
 declare module 'orca' {
   interface PluginRequests {
     'relay.status': { input: Record<string, never>; output: BridgeStatus }
-    'relay.sessions': { input: Record<string, never>; output: OrcaRelaySession[] }
-    'relay.roster': { input: Record<string, never>; output: OrcaRelayAgent[] }
+    'relay.sessions': { input: { offset?: number }; output: OrcaRelaySession[] }
+    'relay.roster': { input: { offset?: number }; output: OrcaRelayAgent[] }
     'relay.inbox': { input: { sessionId: string }; output: RelayInboxMessage[] }
     'relay.history': { input: { sessionId: string }; output: OrcaRelayHistory | null }
   }

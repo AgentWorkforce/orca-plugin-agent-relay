@@ -33,7 +33,8 @@ export class OrcaCli {
       return payload.result;
     }
     const error = new Error(`Orca agent ${verb} failed`);
-    error.code = payload?.error?.code;
+    error.refused = verb === 'send' && payload?.ok === false &&
+      typeof payload.error?.message === 'string' && payload.error.message.endsWith('Nothing was sent.');
     const requestId = payload?.error?.data?.orchestrationRequestId;
     error.retryRequest = requestIdPattern.test(requestId ?? '') ? requestId : undefined;
     throw error;

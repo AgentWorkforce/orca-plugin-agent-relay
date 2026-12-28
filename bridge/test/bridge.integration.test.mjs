@@ -42,6 +42,7 @@ async function fixture(t, loseReply = false) {
   const relayCalls = [];
   let failAck = false;
   let replay = false;
+  let staleCount = false;
   const server = createServer(async (request, response) => {
     const url = new URL(request.url, 'http://127.0.0.1');
     const token = request.headers.authorization?.replace(/^Bearer /, '');
@@ -75,14 +76,15 @@ async function fixture(t, loseReply = false) {
       const unread = all.filter((dm) => dm.agent_id !== agent.id && (replay || !acknowledgements.has(dm.id)));
       return reply({
         unread_dms: unread.length ? [{
-          conversation_id: conversationId, unread_count: unread.length, last_message: all.at(-1),
+          conversation_id: conversationId, unread_count: staleCount ? 1 : unread.length, last_message: all.at(-1),
         }] : [],
       });
     }
     if (pathname === `/v1/dm/${conversationId}/messages`) {
       const before = Number(searchParams.get('before'));
       const limit = Number(searchParams.get('limit'));
-      return reply(all.filter((dm) => Number(dm.id) < before).reverse().slice(0, limit));
+      const after = Number(searchParams.get('after'));
+      return reply(all.filter((dm) => Number(dm.id) < before && Number(dm.id) > after).reverse().slice(0, limit));
     }
     const ack = pathname.match(/^\/v1\/messages\/(\d+)\/read$/);
     if (ack) {
@@ -127,6 +129,7 @@ async function fixture(t, loseReply = false) {
     calls: async () => JSON.parse(await readFile(cliState, 'utf8')).calls,
     failNextAck: () => { failAck = true; },
     replayAll: () => { replay = true; },
+    returnStaleCount: () => { staleCount = true; },
   };
 }
 
@@ -146,7 +149,7 @@ test('registers selected chat workers, wakes the right worker and syncs history 
     message(2, 'Sent from the same agent', 'ours-0'),
     message(3, '[Agent Relay DM 7654 from peer]\nPreviously bridged'),
   ]);
-  fixtureState.deliveries.set('ours-1', [message(4, 'Please check build B')]);
+  fixtureState.deliveries.set('ours-1', [message(4, '请'.repeat(12_000))]);
   await bridge.sync();
   const calls = await fixtureState.calls();
   assert.deepEqual(calls.map((call) => call.id), [sessionId, secondId]);
@@ -156,6 +159,9 @@ test('registers selected chat workers, wakes the right worker and syncs history 
   assert.deepEqual(bridge.histories.get(sessionId).entries.map((entry) => entry.origin), ['orca', 'relay']);
   assert.equal(bridge.histories.get(sessionId).entries.at(-1).relayId, '1001');
   assert.ok(bridge.inboxes.get(sessionId).some((dm) => dm.delivery === 'ignored'));
+  assert.ok(bridge.inboxes.get(secondId)[0].shortened);
+  assert.ok(bridge.histories.get(secondId).entries[0].shortened);
+  assert.ok(Buffer.byteLength(bridge.inboxes.get(secondId)[0].text) < 8_000);
   assert.ok(!fixtureState.relayCalls.some(({ pathname }) => pathname === '/v1/dm'));
 });
 
@@ -168,6 +174,7 @@ test('persists admission before acknowledging and deduplicates replay after rest
   await bridge.sync();
   assert.equal(bridge.status.phase, 'degraded');
   assert.equal(setup.acknowledgements.size, 0);
+  assert.equal(bridge.inboxes.get(sessionId)[0].delivery, 'admitted');
   await setup.stop();
 
   bridge = await setup.start();
@@ -209,4 +216,31 @@ test('does not send a second prompt when Orca loses the reply without a request 
   assert.equal((await setup.calls()).length, 1);
   assert.equal(setup.acknowledgements.size, 0);
   assert.deepEqual(bridge.inboxes.get(sessionId).map((dm) => dm.delivery), ['queued', 'unconfirmed']);
+});
+
+test('keeps the older DM when the Relay inbox count predates the newest message', async (t) => {
+  const setup = await fixture(t);
+  const bridge = await setup.start();
+  await bridge.sync();
+  setup.returnStaleCount();
+  setup.deliveries.set('ours-0', [message(1, 'Older unread DM'), message(2, 'New after inbox count')]);
+  await bridge.sync();
+  assert.deepEqual([...setup.acknowledgements], ['1001', '1002']);
+  const calls = await setup.calls();
+  assert.match(calls[0].text, /Older unread DM$/);
+  assert.match(calls[1].text, /New after inbox count$/);
+});
+
+test('retries a confirmed Orca refusal while preserving the order of the inbox', async (t) => {
+  const setup = await fixture(t, 'refused');
+  const bridge = await setup.start();
+  await bridge.sync();
+  setup.deliveries.set('ours-0', [message(1, 'Retry after refusal'), message(2, 'Later in the queue')]);
+  await bridge.sync();
+  assert.equal(setup.acknowledgements.size, 0);
+  assert.deepEqual(bridge.inboxes.get(sessionId).map((dm) => dm.delivery), ['queued', 'queued']);
+  await bridge.sync();
+  assert.deepEqual([...setup.acknowledgements], ['1001', '1002']);
+  assert.equal((await setup.calls()).length, 3);
+  assert.deepEqual(bridge.histories.get(sessionId).entries.slice(-2).map((entry) => entry.relayId), ['1001', '1002']);
 });
