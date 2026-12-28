@@ -213,7 +213,12 @@ export default function RelayPanel() {
           pending={draft.pending}
           available={session?.id === draft.sessionId && Boolean(session.address) && !failed}
           error={draft.error}
-          onChange={(text) => set(draftMessage, { ...draft, text, requestId: null, error: null })}
+          onChange={(text) => set(draftMessage, {
+            ...draft,
+            text,
+            requestId: text.trim() === draft.text.trim() ? draft.requestId : null,
+            error: null
+          })}
           onSend={() => void sendDraft()}
           onCancel={() => set(draftMessage, null)}
         />
@@ -228,7 +233,7 @@ export default function RelayPanel() {
                 selectSession={selectSession}
                 selectionDisabled={Boolean(draft)}
               />
-              {detail ? <SessionHistory history={detail.history ?? undefined} /> : <Skeleton label="Loading session history" />}
+              {detail ? <SessionHistory history={detail.history ?? undefined} sessionId={session.id} /> : <Skeleton label="Loading session history" />}
             </Stack>
           ) : <EmptyState title="No local sessions" />}
         </Tab>

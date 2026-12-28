@@ -1,4 +1,4 @@
-import { Badge, Button, Card, EmptyState, List, ListItem, Row, Skeleton, Stack, Text } from 'orca'
+import { atom, Badge, Button, Collapsible, EmptyState, List, ListItem, read, Row, set, Skeleton, Stack, Text } from 'orca'
 import type { OrcaRelayAgent, OrcaRelaySession, RelayInboxMessage } from '../bridge/protocol'
 
 const DELIVERY = {
@@ -7,6 +7,8 @@ const DELIVERY = {
   unconfirmed: { text: 'Delivery unconfirmed', tone: 'warning' },
   ignored: { text: 'Ignored', tone: 'neutral' }
 } as const
+
+const inboxSelection = atom<{ sessionId: string; key: string | null } | null>(null)
 
 type MessageAction = { onMessage?: (recipient: string) => void }
 
@@ -28,27 +30,37 @@ export function Inbox({
   if (!messages.length && !sent.length) return <EmptyState title="No Relay messages" />
   return (
     <Stack gap="sm">
-      {sent.map((message) => (
-        <Card key={`sent-${message.id}`} title={`To ${message.recipient}`}>
-          <Stack gap="xs">
-            <Text>{message.text}</Text>
-            <Row><Badge tone="success">Queued on Relay</Badge></Row>
-          </Stack>
-        </Card>
-      ))}
-      {messages.map((message) => (
-        <Card key={message.id} title={message.sender || 'Relay participant'}>
-          <Stack gap="xs">
-            <Text>{message.text}</Text>
-            <Row gap="xs" wrap>
-              <Badge tone={DELIVERY[message.delivery].tone}>{DELIVERY[message.delivery].text}</Badge>
-              {message.sender && onMessage ? (
-                <Button variant="outline" onPress={() => onMessage(message.sender)}>Message sender</Button>
-              ) : null}
-            </Row>
-          </Stack>
-        </Card>
-      ))}
+      {[...sent.map((message) => ({ ...message, direction: 'sent' as const })),
+        ...messages.map((message) => ({ ...message, direction: 'received' as const }))].map((message, index) => {
+        const key = `${message.direction}-${message.id}`
+        const selection = read(inboxSelection)
+        const open = selection?.sessionId === session.id ? selection.key === key : index === 0
+        const incoming = message.direction === 'received'
+        const sender = incoming ? message.sender : null
+        const status = incoming ? DELIVERY[message.delivery] : { text: 'Queued on Relay', tone: 'success' as const }
+        return (
+          <Collapsible
+            key={key}
+            title={incoming ? sender || 'Relay participant' : `To ${message.recipient}`}
+            description={status.text}
+            open={open}
+            onChange={(expanded) => set(inboxSelection, { sessionId: session.id, key: expanded ? key : null })}
+          >
+            {open ? (
+              <Stack gap="xs">
+                <Text>{message.text}</Text>
+                <Row gap="xs" wrap>
+                  <Badge tone={status.tone}>{status.text}</Badge>
+                  {incoming && message.shortened ? <Text muted size="xs">Excerpt</Text> : null}
+                  {sender && onMessage ? (
+                    <Button variant="outline" onPress={() => onMessage(sender)}>Message sender</Button>
+                  ) : null}
+                </Row>
+              </Stack>
+            ) : null}
+          </Collapsible>
+        )
+      })}
     </Stack>
   )
 }

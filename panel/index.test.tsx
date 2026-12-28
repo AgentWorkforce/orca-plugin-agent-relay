@@ -129,3 +129,37 @@ test('sends from the selected registration and retries an uncertain send with it
     await view.unmount()
   }
 })
+
+test('keeps full text for only the expanded history entry', async () => {
+  const transcript = Array.from({ length: 50 }, (_, index) => ({
+    kind: 'message' as const,
+    role: 'assistant',
+    origin: 'orca' as const,
+    shortened: true,
+    text: `Session update ${index}\n${'界'.repeat(2490)}`
+  }))
+  const view = await mount(panel, {
+    host: mockHost({
+      requests: {
+        'relay.status': status,
+        'relay.sessions': sessions,
+        'relay.roster': roster,
+        'relay.history': { limited: true, entries: transcript },
+        'relay.inbox': []
+      }
+    })
+  })
+  try {
+    assert.ok(view.find({ type: 'Text', text: transcript[49].text }))
+    assert.equal(view.find({ type: 'Text', text: transcript[48].text }), null)
+    const entries = view.findAll({ type: 'Collapsible' })
+    assert.equal(entries.length, 50)
+    await view.toggle(entries[1], true)
+    assert.ok(view.find({ type: 'Text', text: transcript[48].text }))
+    assert.equal(view.find({ type: 'Text', text: transcript[49].text }), null)
+    assert.deepEqual(view.errors, [])
+    assert.deepEqual(view.warnings, [])
+  } finally {
+    await view.unmount()
+  }
+})
